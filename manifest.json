@@ -1,0 +1,17 @@
+{
+  "name": "Daily Me",
+  "short_name": "Daily Me",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#d8f0e4",
+  "theme_color": "#d8f0e4",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
