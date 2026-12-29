@@ -1,0 +1,2080 @@
+<!DOCTYPE html>
+<html lang="id"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Jurnal Binder Harian</title>
+  <meta name="theme-color" content="#fef3c7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Jurnal Binder">
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20120%20120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2228%22%20fill%3D%22%23fef0c7%22%2F%3E%3Crect%20x%3D%2228%22%20y%3D%2220%22%20width%3D%2260%22%20height%3D%2280%22%20rx%3D%2210%22%20fill%3D%22%23fff8e7%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%224%22%2F%3E%3Crect%20x%3D%2228%22%20y%3D%2220%22%20width%3D%2214%22%20height%3D%2280%22%20rx%3D%225%22%20fill%3D%22%239fd0cb%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%223%22%2F%3E%3Ccircle%20cx%3D%2266%22%20cy%3D%2252%22%20r%3D%2214%22%20fill%3D%22%23ffd166%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%223%22%2F%3E%3Ccircle%20cx%3D%2261%22%20cy%3D%2250%22%20r%3D%221.8%22%20fill%3D%22%235c4033%22%2F%3E%3Ccircle%20cx%3D%2271%22%20cy%3D%2250%22%20r%3D%221.8%22%20fill%3D%22%235c4033%22%2F%3E%3Cpath%20d%3D%22M61%2056%20Q66%2061%2071%2056%22%20fill%3D%22none%22%20stroke%3D%22%235c4033%22%20stroke-width%3D%222.5%22%20stroke-linecap%3D%22round%22%2F%3E%3Crect%20x%3D%2288%22%20y%3D%2230%22%20width%3D%228%22%20height%3D%2214%22%20rx%3D%223%22%20fill%3D%22%23f4a282%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%222%22%2F%3E%3Crect%20x%3D%2288%22%20y%3D%2248%22%20width%3D%228%22%20height%3D%2214%22%20rx%3D%223%22%20fill%3D%22%23ffd166%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%222%22%2F%3E%3Crect%20x%3D%2288%22%20y%3D%2266%22%20width%3D%228%22%20height%3D%2214%22%20rx%3D%223%22%20fill%3D%22%239fd0cb%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E">
+  <link id="app-touch-icon" rel="apple-touch-icon" href="data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20120%20120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2228%22%20fill%3D%22%23fef0c7%22%2F%3E%3Crect%20x%3D%2228%22%20y%3D%2220%22%20width%3D%2260%22%20height%3D%2280%22%20rx%3D%2210%22%20fill%3D%22%23fff8e7%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%224%22%2F%3E%3Crect%20x%3D%2228%22%20y%3D%2220%22%20width%3D%2214%22%20height%3D%2280%22%20rx%3D%225%22%20fill%3D%22%239fd0cb%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%223%22%2F%3E%3Ccircle%20cx%3D%2266%22%20cy%3D%2252%22%20r%3D%2214%22%20fill%3D%22%23ffd166%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%223%22%2F%3E%3Ccircle%20cx%3D%2261%22%20cy%3D%2250%22%20r%3D%221.8%22%20fill%3D%22%235c4033%22%2F%3E%3Ccircle%20cx%3D%2271%22%20cy%3D%2250%22%20r%3D%221.8%22%20fill%3D%22%235c4033%22%2F%3E%3Cpath%20d%3D%22M61%2056%20Q66%2061%2071%2056%22%20fill%3D%22none%22%20stroke%3D%22%235c4033%22%20stroke-width%3D%222.5%22%20stroke-linecap%3D%22round%22%2F%3E%3Crect%20x%3D%2288%22%20y%3D%2230%22%20width%3D%228%22%20height%3D%2214%22%20rx%3D%223%22%20fill%3D%22%23f4a282%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%222%22%2F%3E%3Crect%20x%3D%2288%22%20y%3D%2248%22%20width%3D%228%22%20height%3D%2214%22%20rx%3D%223%22%20fill%3D%22%23ffd166%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%222%22%2F%3E%3Crect%20x%3D%2288%22%20y%3D%2266%22%20width%3D%228%22%20height%3D%2214%22%20rx%3D%223%22%20fill%3D%22%239fd0cb%22%20stroke%3D%22%238d6e53%22%20stroke-width%3D%222%22%2F%3E%3C%2Fsvg%3E">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    body {
+      background:
+        radial-gradient(circle at 12% 15%, rgba(254, 243, 199, 0.85), transparent 40%),
+        radial-gradient(circle at 88% 85%, rgba(209, 250, 229, 0.65), transparent 40%),
+        #f5efe4;
+      min-height: 100vh;
+    }
+    .tab-btn {
+      writing-mode: vertical-rl;
+      text-orientation: mixed;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .tab-btn:active { transform: translateX(2px); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .notebook-sheet {
+      background-image: repeating-linear-gradient(
+        to bottom,
+        transparent,
+        transparent 31px,
+        rgba(148, 163, 184, 0.35) 32px
+      );
+      line-height: 32px;
+    }
+    .hatch-white {
+      background-color: #ffffff !important;
+      background-image: repeating-linear-gradient(
+        -45deg,
+        #ffffff,
+        #ffffff 3px,
+        #cbd5e1 3px,
+        #cbd5e1 4.5px
+      ) !important;
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0, 0, 0, 0);white-space:nowrap;border-width:0}.pointer-events-none{pointer-events:none}.fixed{position:fixed}.relative{position:relative}.inset-0{inset:0px}.left-1\/2{left:50%}.top-4{top:1rem}.z-10{z-index:10}.z-50{z-index:50}.mx-auto{margin-left:auto;margin-right:auto}.-ml-1{margin-left:-0.25rem}.mb-3{margin-bottom:0.75rem}.mt-6{margin-top:1.5rem}.mb-1{margin-bottom:0.25rem}.mb-2{margin-bottom:0.5rem}.mb-2\.5{margin-bottom:0.625rem}.mt-5{margin-top:1.25rem}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.aspect-square{aspect-ratio:1 / 1}.h-10{height:2.5rem}.h-7{height:1.75rem}.h-2\.5{height:0.625rem}.min-h-\[560px\]{min-height:560px}.w-10{width:2.5rem}.w-7{width:1.75rem}.w-full{width:100%}.w-2\.5{width:0.625rem}.min-w-0{min-width:0px}.max-w-3xl{max-width:48rem}.max-w-sm{max-width:24rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.translate-x-1{--tw-translate-x:0.25rem;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.cursor-pointer{cursor:pointer}.select-none{-webkit-user-select:none;user-select:none}.grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.grid-cols-\[18px_repeat\(12\2c minmax\(0\2c 1fr\)\)\]{grid-template-columns:18px repeat(12,minmax(0,1fr))}.grid-cols-4{grid-template-columns:repeat(4, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-center{align-items:center}.items-stretch{align-items:stretch}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-1{gap:0.25rem}.gap-\[3px\]{gap:3px}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-\[3px\] > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(3px * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(3px * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-2\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.625rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.625rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.rounded-\[4px\]{border-radius:4px}.rounded-md{border-radius:0.375rem}.rounded-sm{border-radius:0.125rem}.rounded{border-radius:0.25rem}.rounded-l-3xl{border-top-left-radius:1.5rem;border-bottom-left-radius:1.5rem}.rounded-r-xl{border-top-right-radius:0.75rem;border-bottom-right-radius:0.75rem}.rounded-r-2xl{border-top-right-radius:1rem;border-bottom-right-radius:1rem}.border{border-width:1px}.border-t{border-top-width:1px}.border-l-0{border-left-width:0px}.border-amber-200{--tw-border-opacity:1;border-color:rgb(253 230 138 / var(--tw-border-opacity, 1))}.border-amber-200\/80{border-color:rgb(253 230 138 / 0.8)}.border-amber-200\/90{border-color:rgb(253 230 138 / 0.9)}.border-emerald-200{--tw-border-opacity:1;border-color:rgb(167 243 208 / var(--tw-border-opacity, 1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240 / var(--tw-border-opacity, 1))}.border-slate-200\/80{border-color:rgb(226 232 240 / 0.8)}.border-black\/10{border-color:rgb(0 0 0 / 0.1)}.border-orange-200\/80{border-color:rgb(254 215 170 / 0.8)}.border-slate-200\/90{border-color:rgb(226 232 240 / 0.9)}.border-slate-300\/70{border-color:rgb(203 213 225 / 0.7)}.border-blue-200{--tw-border-opacity:1;border-color:rgb(191 219 254 / var(--tw-border-opacity, 1))}.border-rose-200{--tw-border-opacity:1;border-color:rgb(254 205 211 / var(--tw-border-opacity, 1))}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225 / var(--tw-border-opacity, 1))}.border-slate-800{--tw-border-opacity:1;border-color:rgb(30 41 59 / var(--tw-border-opacity, 1))}.bg-\[\#fffdf7\]{--tw-bg-opacity:1;background-color:rgb(255 253 247 / var(--tw-bg-opacity, 1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199 / var(--tw-bg-opacity, 1))}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245 / var(--tw-bg-opacity, 1))}.bg-rose-600{--tw-bg-opacity:1;background-color:rgb(225 29 72 / var(--tw-bg-opacity, 1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249 / var(--tw-bg-opacity, 1))}.bg-slate-800{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.bg-slate-900\/40{background-color:rgb(15 23 42 / 0.4)}.bg-transparent{background-color:transparent}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.bg-white\/80{background-color:rgb(255 255 255 / 0.8)}.bg-orange-500{--tw-bg-opacity:1;background-color:rgb(249 115 22 / var(--tw-bg-opacity, 1))}.bg-slate-200\/40{background-color:rgb(226 232 240 / 0.4)}.bg-white\/75{background-color:rgb(255 255 255 / 0.75)}.bg-white\/85{background-color:rgb(255 255 255 / 0.85)}.bg-amber-500{--tw-bg-opacity:1;background-color:rgb(245 158 11 / var(--tw-bg-opacity, 1))}.bg-blue-50{--tw-bg-opacity:1;background-color:rgb(239 246 255 / var(--tw-bg-opacity, 1))}.bg-emerald-600{--tw-bg-opacity:1;background-color:rgb(5 150 105 / var(--tw-bg-opacity, 1))}.bg-rose-50{--tw-bg-opacity:1;background-color:rgb(255 241 242 / var(--tw-bg-opacity, 1))}.bg-slate-700{--tw-bg-opacity:1;background-color:rgb(51 65 85 / var(--tw-bg-opacity, 1))}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-2{padding:0.5rem}.p-3\.5{padding:0.875rem}.p-1\.5{padding:0.375rem}.p-3{padding:0.75rem}.px-1{padding-left:0.25rem;padding-right:0.25rem}.px-2{padding-left:0.5rem;padding-right:0.5rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-4{padding-top:1rem;padding-bottom:1rem}.px-1\.5{padding-left:0.375rem;padding-right:0.375rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.py-0\.5{padding-top:0.125rem;padding-bottom:0.125rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.pt-2{padding-top:0.5rem}.pt-3{padding-top:0.75rem}.pr-0\.5{padding-right:0.125rem}.pt-4{padding-top:1rem}.text-center{text-align:center}.text-right{text-align:right}.text-\[11px\]{font-size:11px}.text-base{font-size:1rem;line-height:1.5rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xs{font-size:0.75rem;line-height:1rem}.text-\[10px\]{font-size:10px}.text-\[9px\]{font-size:9px}.text-xl{font-size:1.25rem;line-height:1.75rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-semibold{font-weight:600}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.leading-relaxed{line-height:1.625}.leading-tight{line-height:1.25}.leading-none{line-height:1}.tracking-tight{letter-spacing:-0.025em}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87 / var(--tw-text-opacity, 1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139 / var(--tw-text-opacity, 1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105 / var(--tw-text-opacity, 1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85 / var(--tw-text-opacity, 1))}.text-slate-800{--tw-text-opacity:1;color:rgb(30 41 59 / var(--tw-text-opacity, 1))}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-orange-900{--tw-text-opacity:1;color:rgb(124 45 18 / var(--tw-text-opacity, 1))}.text-blue-700{--tw-text-opacity:1;color:rgb(29 78 216 / var(--tw-text-opacity, 1))}.text-rose-600{--tw-text-opacity:1;color:rgb(225 29 72 / var(--tw-text-opacity, 1))}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-0{opacity:0}.opacity-85{opacity:0.85}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-sm{--tw-shadow:0 1px 2px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:0 1px 2px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-xl{--tw-shadow:0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 20px 25px -5px var(--tw-shadow-color), 0 8px 10px -6px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-md{--tw-shadow:0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 4px 6px -1px var(--tw-shadow-color), 0 2px 4px -2px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.ring-1{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.ring-black\/10{--tw-ring-color:rgb(0 0 0 / 0.1)}.ring-slate-800{--tw-ring-opacity:1;--tw-ring-color:rgb(30 41 59 / var(--tw-ring-opacity, 1))}.backdrop-blur{--tw-backdrop-blur:blur(8px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-\[2px\]{--tw-backdrop-blur:blur(2px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-colors{transition-property:color, background-color, border-color, fill, stroke, -webkit-text-decoration-color;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, -webkit-text-decoration-color;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-opacity{transition-property:opacity;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-200{transition-duration:200ms}.duration-300{transition-duration:300ms}.hover\:scale-105:hover{--tw-scale-x:1.05;--tw-scale-y:1.05;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.hover\:border-slate-400:hover{--tw-border-opacity:1;border-color:rgb(148 163 184 / var(--tw-border-opacity, 1))}.hover\:bg-amber-100:hover{--tw-bg-opacity:1;background-color:rgb(254 243 199 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-100:hover{--tw-bg-opacity:1;background-color:rgb(209 250 229 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-700:hover{--tw-bg-opacity:1;background-color:rgb(190 18 60 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-200:hover{--tw-bg-opacity:1;background-color:rgb(226 232 240 / var(--tw-bg-opacity, 1))}.hover\:bg-orange-600:hover{--tw-bg-opacity:1;background-color:rgb(234 88 12 / var(--tw-bg-opacity, 1))}.hover\:bg-white:hover{--tw-bg-opacity:1;background-color:rgb(255 255 255 / var(--tw-bg-opacity, 1))}.hover\:bg-amber-600:hover{--tw-bg-opacity:1;background-color:rgb(217 119 6 / var(--tw-bg-opacity, 1))}.hover\:bg-blue-100:hover{--tw-bg-opacity:1;background-color:rgb(219 234 254 / var(--tw-bg-opacity, 1))}.hover\:bg-emerald-700:hover{--tw-bg-opacity:1;background-color:rgb(4 120 87 / var(--tw-bg-opacity, 1))}.hover\:bg-rose-100:hover{--tw-bg-opacity:1;background-color:rgb(255 228 230 / var(--tw-bg-opacity, 1))}.hover\:bg-slate-800:hover{--tw-bg-opacity:1;background-color:rgb(30 41 59 / var(--tw-bg-opacity, 1))}.hover\:opacity-100:hover{opacity:1}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.focus\:ring-2:focus{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.focus\:ring-orange-400:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(251 146 60 / var(--tw-ring-opacity, 1))}.focus\:ring-slate-400:focus{--tw-ring-opacity:1;--tw-ring-color:rgb(148 163 184 / var(--tw-ring-opacity, 1))}.peer:checked ~ .peer-checked\:border-orange-500{--tw-border-opacity:1;border-color:rgb(249 115 22 / var(--tw-border-opacity, 1))}.peer:checked ~ .peer-checked\:ring-1{--tw-ring-offset-shadow:var(--tw-ring-inset) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);--tw-ring-shadow:var(--tw-ring-inset) 0 0 0 calc(1px + var(--tw-ring-offset-width)) var(--tw-ring-color);box-shadow:var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow, 0 0 #0000)}.peer:checked ~ .peer-checked\:ring-orange-500{--tw-ring-opacity:1;--tw-ring-color:rgb(249 115 22 / var(--tw-ring-opacity, 1))}@media (min-width: 640px){.sm\:grid-cols-3{grid-template-columns:repeat(3, minmax(0, 1fr))}.sm\:grid-cols-\[24px_repeat\(12\2c minmax\(0\2c 1fr\)\)\]{grid-template-columns:24px repeat(12,minmax(0,1fr))}.sm\:gap-1\.5{gap:0.375rem}.sm\:space-y-1\.5 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.375rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.375rem * var(--tw-space-y-reverse))}.sm\:rounded-md{border-radius:0.375rem}.sm\:p-6{padding:1.5rem}.sm\:p-3{padding:0.75rem}.sm\:px-4{padding-left:1rem;padding-right:1rem}.sm\:py-8{padding-top:2rem;padding-bottom:2rem}.sm\:pr-1{padding-right:0.25rem}.sm\:text-lg{font-size:1.125rem;line-height:1.75rem}.sm\:text-\[11px\]{font-size:11px}}</style></head>
+<body class="text-slate-800 antialiased py-4 px-2 sm:py-8 sm:px-4">
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-opacity duration-200">
+    <div id="toast-inner" class="px-4 py-2 rounded-full bg-slate-800 text-white text-xs font-semibold shadow-lg"></div>
+  </div>
+
+  <!-- Main Binder Wrapper -->
+  <div class="max-w-3xl mx-auto">
+    <!-- Top Header -->
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
+      <div class="flex items-center gap-2.5">
+        <div id="header-icon" class="w-10 h-10 rounded-2xl shadow-sm overflow-hidden border border-amber-200 bg-amber-100 flex items-center justify-center shrink-0"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#fef0c7"></rect><rect x="28" y="20" width="60" height="80" rx="10" fill="#fff8e7" stroke="#8d6e53" stroke-width="4"></rect><rect x="28" y="20" width="14" height="80" rx="5" fill="#9fd0cb" stroke="#8d6e53" stroke-width="3"></rect><circle cx="66" cy="52" r="14" fill="#ffd166" stroke="#8d6e53" stroke-width="3"></circle><circle cx="61" cy="50" r="1.8" fill="#5c4033"></circle><circle cx="71" cy="50" r="1.8" fill="#5c4033"></circle><path d="M61 56 Q66 61 71 56" fill="none" stroke="#5c4033" stroke-width="2.5" stroke-linecap="round"></path><rect x="88" y="30" width="8" height="14" rx="3" fill="#f4a282" stroke="#8d6e53" stroke-width="2"></rect><rect x="88" y="48" width="8" height="14" rx="3" fill="#ffd166" stroke="#8d6e53" stroke-width="2"></rect><rect x="88" y="66" width="8" height="14" rx="3" fill="#9fd0cb" stroke="#8d6e53" stroke-width="2"></rect></svg></div>
+        <div>
+          <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-slate-800 leading-tight">Jurnal Binder Harian</h1>
+        </div>
+      </div>
+
+      <!-- Date Navigator -->
+      <div class="flex items-center gap-1.5 bg-white/80 backdrop-blur border border-amber-200/80 rounded-2xl px-2 py-1 shadow-sm">
+        <button type="button" onclick="shiftDate(-1)" class="w-7 h-7 rounded-xl hover:bg-amber-100 flex items-center justify-center text-slate-700 font-bold text-sm" title="Hari sebelumnya">‹</button>
+        <input id="date-picker" type="date" onchange="onDatePick(this.value)" class="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer">
+        <button type="button" onclick="shiftDate(1)" class="w-7 h-7 rounded-xl hover:bg-amber-100 flex items-center justify-center text-slate-700 font-bold text-sm" title="Hari berikutnya">›</button>
+      </div>
+    </div>
+
+    <!-- Binder Body + Side Index Tabs -->
+    <div class="flex items-stretch">
+      <!-- Binder Cover & Page -->
+      <div id="binder-page-card" class="relative flex-1 min-w-0 bg-[#fffdf7] rounded-l-3xl rounded-r-xl border border-amber-200/90 shadow-xl overflow-hidden flex transition-colors duration-300" style="background-color: rgb(226, 232, 240); border-color: rgba(15, 23, 42, 0.14);">
+        <!-- Active Paper Content -->
+        <div class="flex-1 min-w-0 p-4 sm:p-6 flex flex-col justify-between min-h-[560px]">
+          <div id="page-content">
+          <div class="space-y-4">
+            <h2 class="text-base font-extrabold text-slate-800 flex items-center gap-2">⚙️ Pengaturan</h2>
+
+            <!-- Ringkasan -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="bg-white/80 rounded-2xl p-3 border border-slate-200 text-center">
+                <div class="text-xl font-extrabold text-slate-800">8</div>
+                <div class="text-[11px] text-slate-500 font-medium">Total Hari Tercatat</div>
+              </div>
+              <div class="bg-white/80 rounded-2xl p-3 border border-slate-200 text-center">
+                <div class="text-xl font-extrabold text-slate-800">8</div>
+                <div class="text-[11px] text-slate-500 font-medium">Total Catatan</div>
+              </div>
+            </div>
+
+            <!-- Pilihan Ikon Aplikasi -->
+            <div class="bg-white/80 rounded-2xl p-3.5 border border-slate-200">
+              <h3 class="text-xs font-bold text-slate-700 mb-2">Pilihan Ikon Aplikasi Ponsel</h3>
+              <div class="grid grid-cols-4 gap-2">
+                
+                  <button type="button" onclick="selectAppIcon('retro_cute')" class="flex flex-col items-center gap-1 p-1.5 rounded-xl border border-slate-800 bg-slate-100 ring-1 ring-slate-800">
+                    <div class="w-10 h-10 rounded-xl overflow-hidden"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#fef0c7"></rect><rect x="28" y="20" width="60" height="80" rx="10" fill="#fff8e7" stroke="#8d6e53" stroke-width="4"></rect><rect x="28" y="20" width="14" height="80" rx="5" fill="#9fd0cb" stroke="#8d6e53" stroke-width="3"></rect><circle cx="66" cy="52" r="14" fill="#ffd166" stroke="#8d6e53" stroke-width="3"></circle><circle cx="61" cy="50" r="1.8" fill="#5c4033"></circle><circle cx="71" cy="50" r="1.8" fill="#5c4033"></circle><path d="M61 56 Q66 61 71 56" fill="none" stroke="#5c4033" stroke-width="2.5" stroke-linecap="round"></path><rect x="88" y="30" width="8" height="14" rx="3" fill="#f4a282" stroke="#8d6e53" stroke-width="2"></rect><rect x="88" y="48" width="8" height="14" rx="3" fill="#ffd166" stroke="#8d6e53" stroke-width="2"></rect><rect x="88" y="66" width="8" height="14" rx="3" fill="#9fd0cb" stroke="#8d6e53" stroke-width="2"></rect></svg></div>
+                    <span class="text-[10px] font-semibold text-slate-700 truncate w-full text-center">Retro Cute</span>
+                  </button>
+                
+                  <button type="button" onclick="selectAppIcon('sage_leaf')" class="flex flex-col items-center gap-1 p-1.5 rounded-xl border border-slate-200 bg-white">
+                    <div class="w-10 h-10 rounded-xl overflow-hidden"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#d1fae5"></rect><rect x="28" y="22" width="64" height="76" rx="12" fill="#f0fdf4" stroke="#065f46" stroke-width="4"></rect><path d="M48 72 C48 45, 76 42, 76 42 C76 42, 74 72, 48 72 Z" fill="#34d399" stroke="#065f46" stroke-width="3"></path><path d="M48 72 L68 50" stroke="#065f46" stroke-width="3" stroke-linecap="round"></path></svg></div>
+                    <span class="text-[10px] font-semibold text-slate-700 truncate w-full text-center">Daun Sage</span>
+                  </button>
+                
+                  <button type="button" onclick="selectAppIcon('rose_heart')" class="flex flex-col items-center gap-1 p-1.5 rounded-xl border border-slate-200 bg-white">
+                    <div class="w-10 h-10 rounded-xl overflow-hidden"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#ffe4e6"></rect><rect x="28" y="22" width="64" height="76" rx="12" fill="#fff1f2" stroke="#9f1239" stroke-width="4"></rect><path d="M60 74 C60 74, 42 62, 42 50 C42 43, 48 39, 54 43 C57 45, 60 49, 60 49 C60 49, 63 45, 66 43 C72 39, 78 43, 78 50 C78 62, 60 74, 60 74 Z" fill="#fb7185" stroke="#9f1239" stroke-width="3"></path></svg></div>
+                    <span class="text-[10px] font-semibold text-slate-700 truncate w-full text-center">Hati Rose</span>
+                  </button>
+                
+                  <button type="button" onclick="selectAppIcon('midnight')" class="flex flex-col items-center gap-1 p-1.5 rounded-xl border border-slate-200 bg-white">
+                    <div class="w-10 h-10 rounded-xl overflow-hidden"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#1e293b"></rect><rect x="28" y="22" width="64" height="76" rx="12" fill="#334155" stroke="#cbd5e1" stroke-width="3"></rect><path d="M68 42 A18 18 0 1 0 74 72 A14 14 0 1 1 68 42 Z" fill="#fde68a"></path></svg></div>
+                    <span class="text-[10px] font-semibold text-slate-700 truncate w-full text-center">Bulan Malam</span>
+                  </button>
+                
+              </div>
+            </div>
+
+            <!-- Koneksi Google Sheets -->
+            <div class="bg-white/80 rounded-2xl p-3.5 border border-slate-200 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-xs font-bold text-slate-700">Koneksi Google Sheets</h3>
+                <button type="button" onclick="copyAppsScriptCode()" class="text-[10px] font-semibold px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700">Salin Kode Script</button>
+              </div>
+              <input id="sheet-url-input" type="url" value="" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-slate-400">
+              <label class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input id="auto-sync-toggle" type="checkbox" class="rounded border-slate-300">
+                <span>Sinkronisasi otomatis setiap simpan catatan baru</span>
+              </label>
+              <div class="flex gap-2">
+                <button type="button" onclick="saveSheetSettings()" class="flex-1 py-2 rounded-xl bg-slate-700 text-white text-xs font-semibold hover:bg-slate-800">Simpan URL</button>
+                <button type="button" onclick="syncToGoogleSheets(false)" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Sync Sekarang</button>
+              </div>
+            </div>
+
+            <!-- Download, Export & Backup -->
+            <div class="bg-white/80 rounded-2xl p-3.5 border border-slate-200 space-y-2">
+              <h3 class="text-xs font-bold text-slate-700 mb-1">Download, Export &amp; Backup</h3>
+              <button type="button" onclick="downloadAppHTML()" class="w-full py-2.5 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600">Download File Aplikasi (index.html)</button>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" onclick="exportCSV()" class="py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100">Export CSV</button>
+                <button type="button" onclick="exportJSON()" class="py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold hover:bg-blue-100">Backup JSON</button>
+              </div>
+              <label class="block w-full py-2 rounded-xl bg-slate-100 text-slate-700 text-center text-xs font-semibold hover:bg-slate-200 cursor-pointer">
+                Pulihkan dari Backup JSON
+                <input type="file" accept=".json" onchange="importJSON(event)" class="hidden">
+              </label>
+              <button type="button" onclick="openConfirmModal()" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100">Hapus Semua Data</button>
+            </div>
+          </div>
+        </div>
+
+          <!-- Footer -->
+          <div class="mt-6 pt-3 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <span id="footer-date-label" class="font-medium">Selasa, 29 Desember 2026</span>
+            <button type="button" onclick="exportCSV()" class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold hover:bg-emerald-100 transition">
+              Export CSV
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Side Index Tabs (Tanpa angka jumlah catatan) -->
+      <div id="index-tabs" class="flex flex-col gap-1.5 py-4 -ml-1 z-10 select-none">
+          <button type="button" onclick="switchTab('mood')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#fde68a; color:#78350f">
+            <span style="writing-mode:horizontal-tb">😊</span>
+            <span>Mood</span>
+          </button>
+          <button type="button" onclick="switchTab('olahraga')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#bbf7d0; color:#14532d">
+            <span style="writing-mode:horizontal-tb">🏃</span>
+            <span>Olahraga</span>
+          </button>
+          <button type="button" onclick="switchTab('poopies')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#e9d5ff; color:#581c87">
+            <span style="writing-mode:horizontal-tb">💩</span>
+            <span>Poopies</span>
+          </button>
+          <button type="button" onclick="switchTab('baca')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#fbcfe8; color:#831843">
+            <span style="writing-mode:horizontal-tb">📖</span>
+            <span>Baca</span>
+          </button>
+          <button type="button" onclick="switchTab('buku')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#fef08a; color:#713f12">
+            <span style="writing-mode:horizontal-tb">📚</span>
+            <span>Buku</span>
+          </button>
+          <button type="button" onclick="switchTab('cerita')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#bfdbfe; color:#1e3a8a">
+            <span style="writing-mode:horizontal-tb">📝</span>
+            <span>Cerita</span>
+          </button>
+          <button type="button" onclick="switchTab('mimpi')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#c7d2fe; color:#312e81">
+            <span style="writing-mode:horizontal-tb">🌙</span>
+            <span>Mimpi</span>
+          </button>
+          <button type="button" onclick="switchTab('kendaraan')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 opacity-85 hover:opacity-100" style="background:#fed7aa; color:#7c2d12">
+            <span style="writing-mode:horizontal-tb">🔧</span>
+            <span>Kendaraan</span>
+          </button>
+          <button type="button" onclick="switchTab('pengaturan')" class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 translate-x-1 shadow-md ring-1 ring-black/10" style="background:#e2e8f0; color:#334155">
+            <span style="writing-mode:horizontal-tb">⚙️</span>
+            <span>Pengaturan</span>
+          </button></div>
+    </div>
+  </div>
+
+  <!-- Modal Konfirmasi Hapus Semua Data -->
+  <div id="confirm-modal" class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] hidden items-center justify-center p-4">
+    <div class="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-3">
+      <h3 class="text-sm font-bold text-slate-800">Hapus Semua Catatan?</h3>
+      <p class="text-xs text-slate-600 leading-relaxed">Semua data yang tersimpan di browser ini akan dihapus permanen. Pastikan kamu sudah melakukan Backup JSON atau Export CSV terlebih dahulu.</p>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" onclick="closeConfirmModal()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200">Batal</button>
+        <button type="button" onclick="confirmResetAll()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700">Ya, Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =====================================================
+    // KONFIGURASI & PENYIMPANAN
+    // =====================================================
+    const STORAGE_KEY = 'binder_jurnal_harian_v1';
+    const ICON_KEY = 'binder_jurnal_icon_v1';
+    const SHEET_URL_KEY = 'binder_jurnal_sheet_url_v1';
+    const AUTO_SYNC_KEY = 'binder_jurnal_auto_sync_v1';
+
+    let journalData = {};
+    let currentTab = 'kendaraan'; // Default membuka Perawatan Kendaraan agar simulasi langsung terlihat
+    let currentDate = new Date();
+    let bookEntryDate = '';
+    let selectedIconId = localStorage.getItem(ICON_KEY) || 'retro_cute';
+    let sheetWebAppUrl = localStorage.getItem(SHEET_URL_KEY) || '';
+    let autoSyncEnabled = localStorage.getItem(AUTO_SYNC_KEY) === 'true';
+
+    // Pilihan Ikon Aplikasi Ponsel (SVG Data URI)
+    const APP_ICONS = [
+      {
+        id: 'retro_cute',
+        name: 'Retro Cute',
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#fef0c7"/><rect x="28" y="20" width="60" height="80" rx="10" fill="#fff8e7" stroke="#8d6e53" stroke-width="4"/><rect x="28" y="20" width="14" height="80" rx="5" fill="#9fd0cb" stroke="#8d6e53" stroke-width="3"/><circle cx="66" cy="52" r="14" fill="#ffd166" stroke="#8d6e53" stroke-width="3"/><circle cx="61" cy="50" r="1.8" fill="#5c4033"/><circle cx="71" cy="50" r="1.8" fill="#5c4033"/><path d="M61 56 Q66 61 71 56" fill="none" stroke="#5c4033" stroke-width="2.5" stroke-linecap="round"/><rect x="88" y="30" width="8" height="14" rx="3" fill="#f4a282" stroke="#8d6e53" stroke-width="2"/><rect x="88" y="48" width="8" height="14" rx="3" fill="#ffd166" stroke="#8d6e53" stroke-width="2"/><rect x="88" y="66" width="8" height="14" rx="3" fill="#9fd0cb" stroke="#8d6e53" stroke-width="2"/></svg>`
+      },
+      {
+        id: 'sage_leaf',
+        name: 'Daun Sage',
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#d1fae5"/><rect x="28" y="22" width="64" height="76" rx="12" fill="#f0fdf4" stroke="#065f46" stroke-width="4"/><path d="M48 72 C48 45, 76 42, 76 42 C76 42, 74 72, 48 72 Z" fill="#34d399" stroke="#065f46" stroke-width="3"/><path d="M48 72 L68 50" stroke="#065f46" stroke-width="3" stroke-linecap="round"/></svg>`
+      },
+      {
+        id: 'rose_heart',
+        name: 'Hati Rose',
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#ffe4e6"/><rect x="28" y="22" width="64" height="76" rx="12" fill="#fff1f2" stroke="#9f1239" stroke-width="4"/><path d="M60 74 C60 74, 42 62, 42 50 C42 43, 48 39, 54 43 C57 45, 60 49, 60 49 C60 49, 63 45, 66 43 C72 39, 78 43, 78 50 C78 62, 60 74, 60 74 Z" fill="#fb7185" stroke="#9f1239" stroke-width="3"/></svg>`
+      },
+      {
+        id: 'midnight',
+        name: 'Bulan Malam',
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="28" fill="#1e293b"/><rect x="28" y="22" width="64" height="76" rx="12" fill="#334155" stroke="#cbd5e1" stroke-width="3"/><path d="M68 42 A18 18 0 1 0 74 72 A14 14 0 1 1 68 42 Z" fill="#fde68a"/></svg>`
+      }
+    ];
+
+    // Daftar Kategori Mood (termasuk Marah & Badmood)
+    const MOOD_OPTIONS = [
+      { value: 'Senang', label: 'Senang', short: 'Sn', color: '#f59e0b', emoji: '😊' },
+      { value: 'Tenang', label: 'Tenang', short: 'Tn', color: '#10b981', emoji: '😌' },
+      { value: 'Semangat', label: 'Semangat', short: 'Sm', color: '#3b82f6', emoji: '🤩' },
+      { value: 'Lelah', label: 'Lelah', short: 'Ll', color: '#8b5cf6', emoji: '😴' },
+      { value: 'Sedih', label: 'Sedih', short: 'Sd', color: '#64748b', emoji: '😢' },
+      { value: 'Badmood', label: 'Badmood', short: 'Bm', color: '#ea580c', emoji: '😒' },
+      { value: 'Marah', label: 'Marah', short: 'Mr', color: '#dc2626', emoji: '😡' }
+    ];
+
+    // Daftar Jenis Perawatan Kendaraan
+    const KENDARAAN_OPTIONS = [
+      { value: 'Ganti Oli', label: 'Ganti Oli', short: 'Ol', color: '#f59e0b' },
+      { value: 'Isi Bensin', label: 'Isi Bensin', short: 'BB', color: '#ef4444' },
+      { value: 'Servis Rutin', label: 'Servis Rutin', short: 'Sr', color: '#3b82f6' },
+      { value: 'Ban / Angin', label: 'Ban / Angin', short: 'Bn', color: '#8b5cf6' },
+      { value: 'Cuci Kendaraan', label: 'Cuci', short: 'Cc', color: '#06b6d4' },
+      { value: 'Ganti Part', label: 'Ganti Part', short: 'Pr', color: '#10b981' }
+    ];
+
+    // Daftar Kategori Poopies
+    const POOPIES_OPTIONS = [
+      { value: 'Normal', label: 'Normal', short: 'Nr', color: '#92400e', emoji: '💩' },
+      { value: 'Lancar', label: 'Lancar', short: 'Lc', color: '#10b981', emoji: '✨' },
+      { value: 'Keras', label: 'Keras', short: 'Kr', color: '#64748b', emoji: '🪨' },
+      { value: 'Cair', label: 'Cair', short: 'Cr', color: '#f59e0b', emoji: '💧' },
+      { value: 'Sakit Perut', label: 'Sakit', short: 'Sk', color: '#dc2626', emoji: '😣' },
+      { value: 'Tidak melakukan', label: 'Tidak melakukan', short: '×', color: '#ffffff', emoji: '⊘', hatched: true }
+    ];
+
+    // Daftar Jenis Olahraga & Waktu
+    const OLAHRAGA_TYPES = [
+      { value: 'Lari', label: 'Lari', emoji: '🏃' },
+      { value: 'Jalan', label: 'Jalan', emoji: '🚶' },
+      { value: 'Gym', label: 'Gym', emoji: '🏋️' },
+      { value: 'Sepeda', label: 'Sepeda', emoji: '🚴' },
+      { value: 'Yoga', label: 'Yoga', emoji: '🧘' },
+      { value: 'Tidak melakukan', label: 'Tidak melakukan', emoji: '⊘' }
+    ];
+
+    // Daftar Durasi/Lamanya untuk Matriks Olahraga & Baca
+    const WAKTU_OPTIONS = [
+      { value: '< 15 mnt', label: '< 15 mnt', short: '15', color: '#f59e0b' },
+      { value: '15-30 mnt', label: '15-30 mnt', short: '30', color: '#0ea5e9' },
+      { value: '30-60 mnt', label: '30-60 mnt', short: '60', color: '#f97316' },
+      { value: '> 60 mnt', label: '> 60 mnt', short: '60+', color: '#6366f1' },
+      { value: 'Tidak melakukan', label: 'Tidak melakukan', short: '×', color: '#ffffff', hatched: true }
+    ];
+
+    // Daftar Tab Index Sisi Kanan
+    const TABS = [
+      { id: 'mood', label: 'Mood', bg: '#fde68a', text: '#78350f', icon: '😊' },
+      { id: 'olahraga', label: 'Olahraga', bg: '#bbf7d0', text: '#14532d', icon: '🏃' },
+      { id: 'poopies', label: 'Poopies', bg: '#e9d5ff', text: '#581c87', icon: '💩' },
+      { id: 'baca', label: 'Baca', bg: '#fbcfe8', text: '#831843', icon: '📖' },
+      { id: 'buku', label: 'Buku', bg: '#fef08a', text: '#713f12', icon: '📚' },
+      { id: 'cerita', label: 'Cerita', bg: '#bfdbfe', text: '#1e3a8a', icon: '📝' },
+      { id: 'mimpi', label: 'Mimpi', bg: '#c7d2fe', text: '#312e81', icon: '🌙' },
+      { id: 'kendaraan', label: 'Kendaraan', bg: '#fed7aa', text: '#7c2d12', icon: '🔧' },
+      { id: 'pengaturan', label: 'Pengaturan', bg: '#e2e8f0', text: '#334155', icon: '⚙️' }
+    ];
+
+    // =====================================================
+    // UTILITAS
+    // =====================================================
+    function getDateKey(d) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function formatDateLong(d) {
+      return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      const inner = document.getElementById('toast-inner');
+      inner.textContent = msg;
+      t.classList.remove('opacity-0');
+      t.classList.add('opacity-100');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        t.classList.remove('opacity-100');
+        t.classList.add('opacity-0');
+      }, 2200);
+    }
+
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        journalData = raw ? JSON.parse(raw) : {};
+      } catch {
+        journalData = {};
+      }
+      seedKendaraanDemo();
+    }
+
+    function saveData() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(journalData));
+      } catch (e) {
+        console.error(e);
+      }
+      if (autoSyncEnabled && sheetWebAppUrl) {
+        syncToGoogleSheets(true);
+      }
+    }
+
+    // Contoh data simulasi untuk lembar Perawatan Kendaraan & Mood
+    function seedKendaraanDemo() {
+      const y = new Date().getFullYear();
+      const hasAnyKendaraan = Object.values(journalData).some(d => d && Array.isArray(d.kendaraan) && d.kendaraan.length > 0);
+      if (!hasAnyKendaraan) {
+        const samples = [
+          { date: `${y}-01-12`, service: 'Isi Bensin', km: '12450', cost: '35000', note: 'Pertamax full tank' },
+          { date: `${y}-02-05`, service: 'Ganti Oli', km: '13200', cost: '65000', note: 'Oli mesin + cek rem' },
+          { date: `${y}-03-19`, service: 'Cuci Kendaraan', km: '', cost: '15000', note: 'Cuci salju' },
+          { date: `${y}-04-08`, service: 'Ban / Angin', km: '14100', cost: '5000', note: 'Tambah angin depan belakang' },
+          { date: `${y}-05-22`, service: 'Servis Rutin', km: '15000', cost: '120000', note: 'Servis berkala & setel rantai' },
+          { date: `${y}-06-14`, service: 'Isi Bensin', km: '15420', cost: '40000', note: 'Full tank' },
+          { date: `${y}-08-03`, service: 'Ganti Part', km: '16250', cost: '85000', note: 'Ganti kampas rem belakang' },
+          { date: `${y}-10-17`, service: 'Ganti Oli', km: '17050', cost: '68000', note: 'Oli mesin rutin' }
+        ];
+        samples.forEach((s, idx) => {
+          if (!journalData[s.date]) journalData[s.date] = {};
+          if (!journalData[s.date].kendaraan) journalData[s.date].kendaraan = [];
+          journalData[s.date].kendaraan.push({
+            id: `demo_k_${idx}`,
+            service: s.service,
+            km: s.km,
+            cost: s.cost,
+            note: s.note,
+            createdAt: 'Simulasi'
+          });
+        });
+      }
+    }
+
+    function applyAppIcon(iconId) {
+      const iconObj = APP_ICONS.find(i => i.id === iconId) || APP_ICONS[0];
+      const dataUri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(iconObj.svg);
+      const fav = document.getElementById('app-favicon');
+      const touch = document.getElementById('app-touch-icon');
+      const hdr = document.getElementById('header-icon');
+      if (fav) fav.href = dataUri;
+      if (touch) touch.href = dataUri;
+      if (hdr) hdr.innerHTML = iconObj.svg;
+    }
+
+    // =====================================================
+    // NAVIGASI
+    // =====================================================
+    function switchTab(tabId) {
+      currentTab = tabId;
+      render();
+    }
+
+    function shiftDate(delta) {
+      currentDate.setDate(currentDate.getDate() + delta);
+      render();
+    }
+
+    function onDatePick(val) {
+      if (!val) return;
+      const [y, m, d] = val.split('-').map(Number);
+      currentDate = new Date(y, m - 1, d);
+      render();
+    }
+
+    function selectDateFromMatrix(dateKey) {
+      const [y, m, d] = dateKey.split('-').map(Number);
+      currentDate = new Date(y, m - 1, d);
+      render();
+      showToast(`Tanggal dipilih: ${dateKey}`);
+    }
+
+    // =====================================================
+    // SIMPAN & HAPUS CATATAN
+    // =====================================================
+    function handleSaveSimple(e, category, label) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const text = (fd.get('text') || '').toString().trim();
+      if (!text) return;
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk][category]) journalData[dk][category] = [];
+      journalData[dk][category].push({
+        id: category + '_' + Date.now(),
+        text,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast(`${label} tersimpan!`);
+    }
+
+    function handleSavePoopies(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const status = fd.get('status') || 'Normal';
+      const note = (fd.get('note') || '').toString().trim();
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk].poopies) journalData[dk].poopies = [];
+      journalData[dk].poopies.push({
+        id: 'p_' + Date.now(),
+        status,
+        note,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast('Catatan poopies tersimpan!');
+    }
+
+    function handleSaveKendaraan(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const service = fd.get('service') || 'Ganti Oli';
+      const km = (fd.get('km') || '').toString().trim();
+      const note = (fd.get('note') || '').toString().trim();
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk].kendaraan) journalData[dk].kendaraan = [];
+      journalData[dk].kendaraan.push({
+        id: 'k_' + Date.now(),
+        service,
+        km,
+        note,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast('Perawatan kendaraan tersimpan!');
+    }
+
+    function handleSaveMood(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const mood = fd.get('mood') || 'Senang';
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk].mood) journalData[dk].mood = [];
+      journalData[dk].mood.push({
+        id: 'm_' + Date.now(),
+        mood,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast('Mood tersimpan!');
+    }
+
+    function handleSaveOlahraga(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const sportType = fd.get('sportType') || 'Lari';
+      const timeSlot = sportType === 'Tidak melakukan' ? 'Tidak melakukan' : (fd.get('timeSlot') || '15-30 mnt');
+      const text = (fd.get('text') || '').toString().trim();
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk].olahraga) journalData[dk].olahraga = [];
+      journalData[dk].olahraga.push({
+        id: 'ol_' + Date.now(),
+        sportType,
+        timeSlot,
+        text,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast('Catatan olahraga tersimpan!');
+    }
+
+    function handleSaveBaca(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const status = fd.get('status') || 'Membaca';
+      const timeSlot = status === 'Tidak melakukan' ? 'Tidak melakukan' : (fd.get('timeSlot') || '15-30 mnt');
+      const title = (fd.get('title') || '').toString().trim();
+      const progress = (fd.get('progress') || '').toString().trim();
+      const note = (fd.get('note') || '').toString().trim();
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk].baca) journalData[dk].baca = [];
+      journalData[dk].baca.push({
+        id: 'bc_' + Date.now(),
+        status,
+        timeSlot,
+        title: status === 'Tidak melakukan' ? 'Tidak membaca' : title,
+        progress,
+        note,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast('Catatan baca tersimpan!');
+    }
+
+    function handleSaveBuku(e) {
+      e.preventDefault();
+      const form = e.target;
+      const fd = new FormData(form);
+      const title = (fd.get('title') || '').toString().trim();
+      const author = (fd.get('author') || '').toString().trim();
+      const summary = (fd.get('summary') || '').toString().trim();
+      const chosenDate = (fd.get('readDate') || '').toString().trim() || getDateKey(currentDate);
+      const fileInput = form.querySelector('input[name="coverFile"]');
+      if (!title) return;
+
+      const saveRecord = (coverDataUrl) => {
+        const dk = chosenDate;
+        if (!journalData[dk]) journalData[dk] = {};
+        if (!journalData[dk].buku) journalData[dk].buku = [];
+        journalData[dk].buku.push({
+          id: 'b_' + Date.now(),
+          title,
+          author,
+          summary,
+          cover: coverDataUrl || '',
+          createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+        });
+        bookEntryDate = dk;
+        saveData();
+        render();
+        showToast('Buku berhasil ditambahkan!');
+      };
+
+      if (fileInput && fileInput.files && fileInput.files[0]) {
+        const reader = new FileReader();
+        reader.onload = function(ev) {
+          saveRecord(ev.target.result);
+        };
+        reader.readAsDataURL(fileInput.files[0]);
+      } else {
+        saveRecord('');
+      }
+    }
+
+    function handleSaveMimpi(e) {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const title = (fd.get('title') || '').toString().trim();
+      const mood = (fd.get('mood') || 'Biasa').toString().trim();
+      const note = (fd.get('note') || '').toString().trim();
+      if (!note && !title) return;
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk]) journalData[dk] = {};
+      if (!journalData[dk].mimpi) journalData[dk].mimpi = [];
+      journalData[dk].mimpi.push({
+        id: 'dr_' + Date.now(),
+        title,
+        mood,
+        note,
+        createdAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      });
+      saveData();
+      render();
+      showToast('Catatan mimpi tersimpan!');
+    }
+
+    function deleteEntry(category, id) {
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk] || !Array.isArray(journalData[dk][category])) return;
+      journalData[dk][category] = journalData[dk][category].filter(item => item.id !== id);
+      if (journalData[dk][category].length === 0) delete journalData[dk][category];
+      if (Object.keys(journalData[dk]).length === 0) delete journalData[dk];
+      saveData();
+      render();
+      showToast('Catatan dihapus');
+    }
+
+    function clearDayCategory(category, label) {
+      const dk = getDateKey(currentDate);
+      if (!journalData[dk] || !journalData[dk][category]) {
+        showToast('Tidak ada kegiatan di tanggal ini');
+        return;
+      }
+      delete journalData[dk][category];
+      if (Object.keys(journalData[dk]).length === 0) delete journalData[dk];
+      saveData();
+      render();
+      showToast(`${label} di ${dk} dihapus`);
+    }
+
+    // =====================================================
+    // EXPORT, BACKUP, RESTORE, DOWNLOAD & GOOGLE SHEETS
+    // =====================================================
+    function exportCSV() {
+      const rows = [['Tanggal', 'Kategori', 'Nilai/Jenis', 'KM/Waktu', 'Biaya/Halaman', 'Catatan', 'Waktu']];
+      Object.keys(journalData).sort().forEach(dk => {
+        const day = journalData[dk] || {};
+        (day.mood || []).forEach(i => rows.push([dk, 'Mood', i.mood || '', '', '', i.note || '', i.createdAt || '']));
+        (day.cerita || []).forEach(i => rows.push([dk, 'Cerita', '', '', '', i.text || '', i.createdAt || '']));
+        (day.olahraga || []).forEach(i => rows.push([dk, 'Olahraga', i.sportType || '', i.timeSlot || '', '', i.text || '', i.createdAt || '']));
+        (day.poopies || []).forEach(i => rows.push([dk, 'Poopies', i.status || '', '', '', i.note || '', i.createdAt || '']));
+        (day.baca || []).forEach(i => rows.push([dk, 'Baca', i.title || i.status || '', i.timeSlot || '', i.progress || '', i.note || '', i.createdAt || '']));
+        (day.buku || []).forEach(i => rows.push([dk, 'Buku', i.title || '', i.author || '', '', i.summary || i.note || '', i.createdAt || '']));
+        (day.mimpi || []).forEach(i => rows.push([dk, 'Mimpi', i.title || '', i.mood || '', '', i.note || '', i.createdAt || '']));
+        (day.kendaraan || []).forEach(i => rows.push([dk, 'Perawatan Kendaraan', i.service || '', i.km || '', i.cost || '', i.note || '', i.createdAt || '']));
+      });
+      const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `jurnal-binder-${getDateKey(new Date())}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('File CSV diunduh!');
+    }
+
+    function exportJSON() {
+      const blob = new Blob([JSON.stringify(journalData, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `backup-jurnal-binder-${getDateKey(new Date())}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Backup JSON diunduh!');
+    }
+
+    function importJSON(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(ev) {
+        try {
+          const parsed = JSON.parse(ev.target.result);
+          if (parsed && typeof parsed === 'object') {
+            journalData = parsed;
+            saveData();
+            render();
+            showToast('Data berhasil dipulihkan!');
+          }
+        } catch {
+          showToast('File JSON tidak valid');
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function downloadAppHTML() {
+      const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'index.html';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('index.html berhasil diunduh!');
+    }
+
+    function copyAppsScriptCode() {
+      const code = `function doPost(e) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('Jurnal') || ss.insertSheet('Jurnal');
+  var payload = JSON.parse(e.postData.contents);
+  sheet.clearContents();
+  sheet.appendRow(['Tanggal', 'Kategori', 'Jenis/Nilai', 'KM', 'Biaya', 'Catatan', 'Waktu']);
+  (payload.rows || []).forEach(function(r) { sheet.appendRow(r); });
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}`;
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast('Kode Apps Script disalin!');
+    }
+
+    function saveSheetSettings() {
+      const urlInput = document.getElementById('sheet-url-input');
+      const autoInput = document.getElementById('auto-sync-toggle');
+      sheetWebAppUrl = (urlInput ? urlInput.value : '').trim();
+      autoSyncEnabled = !!(autoInput && autoInput.checked);
+      localStorage.setItem(SHEET_URL_KEY, sheetWebAppUrl);
+      localStorage.setItem(AUTO_SYNC_KEY, String(autoSyncEnabled));
+      showToast('Pengaturan Sheets disimpan!');
+    }
+
+    async function syncToGoogleSheets(silent = false) {
+      if (!sheetWebAppUrl) {
+        if (!silent) showToast('Isi URL Web App dulu');
+        return;
+      }
+      const rows = [];
+      Object.keys(journalData).sort().forEach(dk => {
+        const day = journalData[dk] || {};
+        (day.mood || []).forEach(i => rows.push([dk, 'Mood', i.mood || '', '', '', i.note || '', i.createdAt || '']));
+        (day.cerita || []).forEach(i => rows.push([dk, 'Cerita', '', '', '', i.text || '', i.createdAt || '']));
+        (day.olahraga || []).forEach(i => rows.push([dk, 'Olahraga', '', '', '', i.text || '', i.createdAt || '']));
+        (day.poopies || []).forEach(i => rows.push([dk, 'Poopies', i.status || '', '', '', i.note || '', i.createdAt || '']));
+        (day.buku || []).forEach(i => rows.push([dk, 'Buku', i.title || '', i.progress || '', i.author || '', i.note || '', i.createdAt || '']));
+        (day.mimpi || []).forEach(i => rows.push([dk, 'Mimpi', i.title || '', i.mood || '', '', i.note || '', i.createdAt || '']));
+        (day.kendaraan || []).forEach(i => rows.push([dk, 'Perawatan Kendaraan', i.service || '', i.km || '', i.cost || '', i.note || '', i.createdAt || '']));
+      });
+      try {
+        await fetch(sheetWebAppUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ rows })
+        });
+        if (!silent) showToast('Terkirim ke Google Sheets!');
+      } catch {
+        if (!silent) showToast('Gagal terhubung ke Sheets');
+      }
+    }
+
+    function selectAppIcon(iconId) {
+      selectedIconId = iconId;
+      localStorage.setItem(ICON_KEY, iconId);
+      applyAppIcon(iconId);
+      render();
+      showToast('Ikon aplikasi diperbarui!');
+    }
+
+    function openConfirmModal() {
+      const m = document.getElementById('confirm-modal');
+      m.classList.remove('hidden');
+      m.classList.add('flex');
+    }
+
+    function closeConfirmModal() {
+      const m = document.getElementById('confirm-modal');
+      m.classList.add('hidden');
+      m.classList.remove('flex');
+    }
+
+    function confirmResetAll() {
+      journalData = {};
+      saveData();
+      closeConfirmModal();
+      render();
+      showToast('Semua catatan dihapus');
+    }
+
+    // =====================================================
+    // MATRIX BUILDER (1-31 x J-D)
+    // =====================================================
+    function shiftYear(delta) {
+      currentDate.setFullYear(currentDate.getFullYear() + delta);
+      render();
+    }
+
+    function buildMonthlySummaryHTML({ title, category, accentBg, accentText, borderColor }) {
+      const year = currentDate.getFullYear();
+      const month = currentDate.getMonth();
+      const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+      const monthName = currentDate.toLocaleDateString('id-ID', { month: 'long' });
+
+      const rows = [];
+      for (let day = 1; day <= 31; day++) {
+        const dayStr = String(day).padStart(2, '0');
+        const dk = `${monthPrefix}${dayStr}`;
+        const list = (journalData[dk] && journalData[dk][category]) ? journalData[dk][category] : [];
+        const contentHtml = list.length === 0
+          ? `<span class="text-slate-300 text-[11px]"></span>`
+          : list.map(item => {
+              const summaryText = category === 'cerita'
+                ? (item.text || '')
+                : ((item.title ? `<strong class="font-bold text-slate-800">${item.title}:</strong> ` : '') + (item.note || ''));
+              const badge = category === 'mimpi' && item.mood
+                ? `<span class="inline-block ml-1.5 text-[10px] leading-none px-1.5 py-0.5 rounded bg-white/80 text-indigo-800 font-semibold border border-indigo-200">${item.mood}</span>`
+                : '';
+              return `<span class="inline">${summaryText}${badge}</span>`;
+            }).join(' • ');
+        rows.push(`
+          <button type="button" onclick="selectDateFromMatrix('${dk}')"
+            class="w-full text-left flex items-center h-8 border-b border-slate-300/70 last:border-b-0 hover:bg-white/40 transition">
+            <div class="w-10 shrink-0 px-2 border-r border-slate-300/80 text-xs font-semibold text-slate-600 tabular-nums text-center">
+              ${day}
+            </div>
+            <div class="min-w-0 flex-1 px-3 text-xs text-slate-800 truncate">
+              ${contentHtml}
+            </div>
+          </button>`);
+      }
+      const listHtml = rows.join('');
+
+      return `
+        <div class="mt-5 pt-4 border-t border-black/10">
+          <div class="flex flex-wrap items-center justify-between mb-2.5 gap-2">
+            <h3 class="text-xs font-bold text-slate-800">Ringkasan ${title}</h3>
+            <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold" style="background:${accentBg}; color:${accentText}">${year}</span>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 mb-2.5">
+            <button type="button" onclick="shiftMonth(-1)" class="px-2.5 py-1 rounded-lg bg-white/80 border border-black/10 text-[11px] font-semibold text-slate-700 hover:bg-white">‹ Bulan Lalu</button>
+            <span class="text-[11px] font-bold text-slate-700">${monthName}</span>
+            <button type="button" onclick="shiftMonth(1)" class="px-2.5 py-1 rounded-lg bg-white/80 border border-black/10 text-[11px] font-semibold text-slate-700 hover:bg-white">Bulan Berikut ›</button>
+          </div>
+
+          <!-- Buku Catatan Bergaris dengan Tanggal di Sisi Kiri -->
+          <div class="notebook-sheet bg-white/80 rounded-xl border ${borderColor} overflow-hidden">
+            ${listHtml}
+          </div>
+        </div>
+      `;
+    }
+
+    function shiftMonth(delta) {
+      currentDate.setMonth(currentDate.getMonth() + delta);
+      render();
+    }
+
+    function buildMatrixHTML({ title, year, category, options, valueKey, badgeText }) {
+      const months = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+      const legend = options.map(o => `
+        <span class="inline-flex items-center gap-1 text-[10px] text-slate-600 bg-white/80 px-1.5 py-0.5 rounded-md border border-slate-200/80">
+          <span class="w-2.5 h-2.5 rounded-sm inline-block border border-slate-300/70 ${o.hatched ? 'hatch-white' : ''}" style="${o.hatched ? '' : `background:${o.color}`}"></span>
+          <span>${o.label}</span>
+        </span>
+      `).join('');
+
+      let rowsHtml = '';
+      for (let day = 1; day <= 31; day++) {
+        let cells = '';
+        for (let m = 0; m < 12; m++) {
+          const daysInMonth = new Date(year, m + 1, 0).getDate();
+          if (day > daysInMonth) {
+            cells += `<div class="aspect-square w-full rounded-[4px] sm:rounded-md bg-slate-200/40"></div>`;
+            continue;
+          }
+          const dk = `${year}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          const items = (journalData[dk] && journalData[dk][category]) ? journalData[dk][category] : [];
+          if (items.length > 0) {
+            const last = items[items.length - 1];
+            const opt = options.find(o => o.value === last[valueKey]) || options[0];
+            if (opt.hatched) {
+              cells += `
+                <button type="button" onclick="selectDateFromMatrix('${dk}')" title="${dk} • ${opt.label}"
+                  class="aspect-square w-full rounded-[4px] sm:rounded-md hatch-white border border-slate-300 hover:scale-105 transition">
+                </button>`;
+            } else {
+              cells += `
+                <button type="button" onclick="selectDateFromMatrix('${dk}')" title="${dk} • ${opt.label}"
+                  class="aspect-square w-full rounded-[4px] sm:rounded-md hover:scale-105 transition"
+                  style="background:${opt.color}">
+                </button>`;
+            }
+          } else {
+            cells += `
+              <button type="button" onclick="selectDateFromMatrix('${dk}')" title="${dk} • Belum diisi"
+                class="aspect-square w-full rounded-[4px] sm:rounded-md bg-white border border-slate-200/90 hover:border-slate-400 transition">
+              </button>`;
+          }
+        }
+        rowsHtml += `
+          <div class="grid grid-cols-[18px_repeat(12,minmax(0,1fr))] sm:grid-cols-[24px_repeat(12,minmax(0,1fr))] gap-[3px] sm:gap-1.5 items-center">
+            <span class="text-[9px] sm:text-[11px] font-semibold text-slate-600 text-right pr-0.5 sm:pr-1 tabular-nums leading-none">${day}</span>
+            ${cells}
+          </div>`;
+      }
+
+      return `
+        <div class="mt-5 pt-4 border-t border-slate-200/80">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h3 class="text-xs font-bold text-slate-700">${title} ${year}</h3>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="shiftYear(-1)" class="px-2 py-0.5 rounded-lg bg-white/85 border border-slate-200 text-[10px] font-bold text-slate-700 hover:bg-white">‹ ${year - 1}</button>
+              <span class="text-[10px] font-extrabold text-slate-700 tabular-nums">${year}</span>
+              <button type="button" onclick="shiftYear(1)" class="px-2 py-0.5 rounded-lg bg-white/85 border border-slate-200 text-[10px] font-bold text-slate-700 hover:bg-white">${year + 1} ›</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-1 mb-2.5">${legend}</div>
+          <div class="bg-white/75 rounded-2xl p-2 sm:p-3 border border-slate-200/80 shadow-inner">
+            <div class="w-full space-y-[3px] sm:space-y-1.5">
+              <div class="grid grid-cols-[18px_repeat(12,minmax(0,1fr))] sm:grid-cols-[24px_repeat(12,minmax(0,1fr))] gap-[3px] sm:gap-1.5 mb-1">
+                <span></span>
+                ${months.map(m => `<span class="text-[9px] sm:text-[11px] font-bold text-slate-600 text-center">${m}</span>`).join('')}
+              </div>
+              ${rowsHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =====================================================
+    // RENDER HALAMAN
+    // =====================================================
+    function renderTabs() {
+      const container = document.getElementById('index-tabs');
+      container.innerHTML = TABS.map(tab => {
+        const active = currentTab === tab.id;
+        return `
+          <button type="button" onclick="switchTab('${tab.id}')"
+            class="tab-btn px-2 py-3 rounded-r-2xl text-[11px] font-bold shadow-sm border border-l-0 border-black/10 flex items-center gap-1.5 ${active ? 'translate-x-1 shadow-md ring-1 ring-black/10' : 'opacity-85 hover:opacity-100'}"
+            style="background:${tab.bg}; color:${tab.text}">
+            <span style="writing-mode:horizontal-tb">${tab.icon}</span>
+            <span>${tab.label}</span>
+          </button>`;
+      }).join('');
+    }
+
+    function render() {
+      const dk = getDateKey(currentDate);
+      const year = currentDate.getFullYear();
+      document.getElementById('date-picker').value = dk;
+      document.getElementById('footer-date-label').textContent = formatDateLong(currentDate);
+
+      // Ubah warna halaman sesuai warna index tab aktif
+      const activeTabObj = TABS.find(t => t.id === currentTab) || TABS[0];
+      const binderCard = document.getElementById('binder-page-card');
+      if (binderCard) {
+        binderCard.style.backgroundColor = activeTabObj.bg;
+        binderCard.style.borderColor = 'rgba(15, 23, 42, 0.14)';
+      }
+
+      renderTabs();
+
+      const page = document.getElementById('page-content');
+      const dayData = journalData[dk] || {};
+
+      if (currentTab === 'mood') {
+        const items = dayData.mood || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-amber-900 mb-3 flex items-center gap-2">😊 Catatan Mood</h2>
+            <form onsubmit="handleSaveMood(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-amber-200/80">
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                ${MOOD_OPTIONS.map((opt, idx) => `
+                  <label class="cursor-pointer">
+                    <input type="radio" name="mood" value="${opt.value}" class="peer sr-only" ${idx === 0 ? 'checked' : ''} />
+                    <div class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-amber-500 peer-checked:ring-1 peer-checked:ring-amber-500">
+                      <span>${opt.emoji}</span>
+                      <span class="truncate">${opt.label}</span>
+                    </div>
+                  </label>
+                `).join('')}
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600 transition">Simpan Mood</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('mood','Mood')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Mood Tanggal Ini</button>` : ''}
+            </form>
+
+            ${buildMatrixHTML({ title: 'Matriks Mood', year, category: 'mood', options: MOOD_OPTIONS, valueKey: 'mood' })}
+          </div>
+        `;
+      } else if (currentTab === 'cerita') {
+        const items = dayData.cerita || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-blue-900 mb-3 flex items-center gap-2">📖 Cerita Harian</h2>
+            <form onsubmit="handleSaveSimple(event,'cerita','Cerita')" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-blue-200/80">
+              <textarea name="text" rows="4" required placeholder="Tulis cerita, momen seru, atau hal yang berkesan hari ini..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-blue-400"></textarea>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition">Simpan Cerita</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('cerita','Cerita')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Cerita Tanggal Ini</button>` : ''}
+            </form>
+            ${buildMonthlySummaryHTML({ title: 'Cerita', category: 'cerita', accentBg: '#dbeafe', accentText: '#1e3a8a', borderColor: 'border-blue-100' })}
+          </div>
+        `;
+      } else if (currentTab === 'olahraga') {
+        const items = dayData.olahraga || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-emerald-900 mb-3 flex items-center gap-2">🏃 Catatan Olahraga</h2>
+            <form onsubmit="handleSaveOlahraga(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-emerald-200/80">
+              <div>
+                <div class="text-[11px] font-bold text-emerald-900 mb-1.5">Jenis Olahraga</div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  ${OLAHRAGA_TYPES.map((opt, idx) => `
+                    <label class="cursor-pointer">
+                      <input type="radio" name="sportType" value="${opt.value}" class="peer sr-only" ${idx === 0 ? 'checked' : ''} />
+                      <div class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-emerald-600 peer-checked:ring-1 peer-checked:ring-emerald-600">
+                        <span>${opt.emoji}</span>
+                        <span class="truncate">${opt.label}</span>
+                      </div>
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+              <div>
+                <div class="text-[11px] font-bold text-emerald-900 mb-1.5">Lamanya Olahraga</div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  ${WAKTU_OPTIONS.filter(w => !w.hatched).map((w, idx) => `
+                    <label class="cursor-pointer">
+                      <input type="radio" name="timeSlot" value="${w.value}" class="peer sr-only" ${idx === 1 ? 'checked' : ''} />
+                      <div class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-emerald-600 peer-checked:ring-1 peer-checked:ring-emerald-600">
+                        <span class="w-2.5 h-2.5 rounded-full" style="background:${w.color}"></span>
+                        <span>${w.label}</span>
+                      </div>
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition">Simpan Olahraga</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('olahraga','Olahraga')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Olahraga Tanggal Ini</button>` : ''}
+            </form>
+            ${buildMatrixHTML({ title: 'Matriks Durasi Olahraga', year, category: 'olahraga', options: WAKTU_OPTIONS, valueKey: 'timeSlot' })}
+          </div>
+        `;
+      } else if (currentTab === 'poopies') {
+        const items = dayData.poopies || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-purple-900 mb-3 flex items-center gap-2">💩 Catatan Poopies</h2>
+            <form onsubmit="handleSavePoopies(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-purple-200/80">
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                ${POOPIES_OPTIONS.map((opt, idx) => `
+                  <label class="cursor-pointer">
+                    <input type="radio" name="status" value="${opt.value}" class="peer sr-only" ${idx === 0 ? 'checked' : ''} />
+                    <div class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-purple-600 peer-checked:ring-1 peer-checked:ring-purple-600">
+                      <span>${opt.emoji}</span>
+                      <span class="truncate">${opt.label}</span>
+                    </div>
+                  </label>
+                `).join('')}
+              </div>
+              <input type="text" name="note" placeholder="Catatan tambahan (opsional)..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-purple-400" />
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-purple-600 text-white text-xs font-bold hover:bg-purple-700 transition">Simpan Poopies</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('poopies','Poopies')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Poopies Tanggal Ini</button>` : ''}
+            </form>
+
+            ${buildMatrixHTML({ title: 'Matriks Poopies', year, category: 'poopies', options: POOPIES_OPTIONS, valueKey: 'status' })}
+          </div>
+        `;
+      } else if (currentTab === 'kendaraan') {
+        const items = dayData.kendaraan || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-orange-900 mb-3 flex items-center gap-2">🔧 Perawatan Kendaraan</h2>
+            <form onsubmit="handleSaveKendaraan(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-orange-200/80">
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                ${KENDARAAN_OPTIONS.map((opt, idx) => `
+                  <label class="cursor-pointer">
+                    <input type="radio" name="service" value="${opt.value}" class="peer sr-only" ${idx === 0 ? 'checked' : ''} />
+                    <div class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-orange-500 peer-checked:ring-1 peer-checked:ring-orange-500">
+                      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${opt.color}"></span>
+                      <span class="truncate">${opt.label}</span>
+                    </div>
+                  </label>
+                `).join('')}
+              </div>
+              <input type="text" name="km" placeholder="Kilometer (mis. 15000)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-orange-400" />
+              <input type="text" name="note" placeholder="Catatan perawatan / bengkel..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-orange-400" />
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-orange-500 text-white text-xs font-bold hover:bg-orange-600 transition">Simpan Perawatan</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('kendaraan','Perawatan Kendaraan')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Perawatan Tanggal Ini</button>` : ''}
+            </form>
+
+            ${buildMatrixHTML({ title: 'Matriks Perawatan Kendaraan', year, category: 'kendaraan', options: KENDARAAN_OPTIONS, valueKey: 'service' })}
+          </div>
+        `;
+      } else if (currentTab === 'baca') {
+        const items = dayData.baca || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-pink-900 mb-3 flex items-center gap-2">📖 Catatan Baca</h2>
+            <form onsubmit="handleSaveBaca(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-pink-200/80">
+              <div class="grid grid-cols-2 gap-2">
+                <label class="cursor-pointer">
+                  <input type="radio" name="status" value="Membaca" class="peer sr-only" checked />
+                  <div class="text-center px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-pink-600 peer-checked:ring-1 peer-checked:ring-pink-600">📖 Membaca</div>
+                </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="status" value="Tidak melakukan" class="peer sr-only" />
+                  <div class="text-center px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-pink-600 peer-checked:ring-1 peer-checked:ring-pink-600">⊘ Tidak melakukan</div>
+                </label>
+              </div>
+              <div>
+                <div class="text-[11px] font-bold text-pink-900 mb-1.5">Lamanya Membaca</div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  ${WAKTU_OPTIONS.filter(w => !w.hatched).map((w, idx) => `
+                    <label class="cursor-pointer">
+                      <input type="radio" name="timeSlot" value="${w.value}" class="peer sr-only" ${idx === 1 ? 'checked' : ''} />
+                      <div class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 peer-checked:border-pink-600 peer-checked:ring-1 peer-checked:ring-pink-600">
+                        <span class="w-2.5 h-2.5 rounded-full" style="background:${w.color}"></span>
+                        <span>${w.label}</span>
+                      </div>
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input type="text" name="title" placeholder="Judul buku yang dibaca..." class="sm:col-span-2 w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-pink-400" />
+                <input type="text" name="progress" placeholder="Halaman / Bab" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-pink-400" />
+              </div>
+              <textarea name="note" rows="2" placeholder="Catatan atau kutipan..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-pink-400"></textarea>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-pink-600 text-white text-xs font-bold hover:bg-pink-700 transition">Simpan Catatan Baca</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('baca','Baca')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Baca Tanggal Ini</button>` : ''}
+            </form>
+
+            ${buildMatrixHTML({ title: 'Matriks Durasi Membaca', year, category: 'baca', options: WAKTU_OPTIONS, valueKey: 'timeSlot' })}
+          </div>
+        `;
+      } else if (currentTab === 'buku') {
+        const allBooks = [];
+        Object.keys(journalData).sort().reverse().forEach(dkKey => {
+          const list = (journalData[dkKey] && journalData[dkKey].buku) ? journalData[dkKey].buku : [];
+          list.forEach(item => allBooks.push({ dkKey, item }));
+        });
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-amber-900 mb-3 flex items-center gap-2">📚 Koleksi Buku Sudah Dibaca</h2>
+            <form onsubmit="handleSaveBuku(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-amber-300/80">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input type="text" name="title" required placeholder="Judul buku..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400" />
+                <input type="text" name="author" placeholder="Penulis..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400" />
+              </div>
+              <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+                <label class="text-[11px] font-bold text-amber-900 shrink-0">Tanggal Baca / Selesai</label>
+                <input type="date" name="readDate" value="${bookEntryDate || dk}" class="w-full sm:w-auto px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400" />
+              </div>
+              <textarea name="summary" rows="3" placeholder="Ringkasan buku..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"></textarea>
+              <label class="block text-xs text-slate-600 bg-white border border-dashed border-amber-400 rounded-xl px-3 py-2 cursor-pointer hover:bg-amber-50/50">
+                <span class="font-semibold text-amber-800">Upload Gambar Cover Buku</span>
+                <input type="file" name="coverFile" accept="image/*" class="block w-full text-[11px] text-slate-500 mt-1" />
+              </label>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 transition">Simpan ke Koleksi Buku</button>
+            </form>
+
+            <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              ${allBooks.length === 0 ? `<p class="text-xs text-slate-500 italic col-span-full">Belum ada buku yang ditambahkan.</p>` : allBooks.map(({ dkKey, item }) => `
+                <div class="bg-white/90 rounded-2xl border border-amber-200/80 p-3 flex gap-3 shadow-sm">
+                  <div class="w-16 h-24 rounded-xl overflow-hidden bg-amber-100 border border-amber-200 shrink-0 flex items-center justify-center text-xl">
+                    ${item.cover ? `<img src="${item.cover}" alt="Cover ${item.title}" class="w-full h-full object-cover" />` : '📘'}
+                  </div>
+                  <div class="min-w-0 flex-1 flex flex-col justify-between">
+                    <div>
+                      <h4 class="text-xs font-extrabold text-amber-950 truncate">${item.title}</h4>
+                      ${item.author ? `<p class="text-[11px] font-semibold text-amber-700 truncate">${item.author}</p>` : ''}
+                      ${item.summary || item.note ? `<p class="text-[11px] text-slate-600 mt-1 line-clamp-3">${item.summary || item.note}</p>` : ''}
+                    </div>
+                    <div class="flex items-center justify-between mt-2">
+                      <span class="text-[10px] text-slate-400">${dkKey}</span>
+                      <button type="button" onclick="deleteEntry('buku','${item.id}')" class="text-[11px] text-rose-500 hover:text-rose-700 font-bold">Hapus</button>
+                    </div>
+                  </div>
+                </div>`).join('')}
+            </div>
+          </div>
+        `;
+      } else if (currentTab === 'mimpi') {
+        const items = dayData.mimpi || [];
+        page.innerHTML = `
+          <div>
+            <h2 class="text-base font-extrabold text-indigo-900 mb-3 flex items-center gap-2">🌙 Catatan Mimpi</h2>
+            <form onsubmit="handleSaveMimpi(event)" class="space-y-3 bg-white/75 p-3.5 rounded-2xl border border-indigo-200/80">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input type="text" name="title" placeholder="Judul mimpi (opsional)" class="sm:col-span-2 w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400" />
+                <select name="mood" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400">
+                  <option value="Biasa">Biasa</option>
+                  <option value="Indah">Indah ✨</option>
+                  <option value="Aneh">Aneh 🌀</option>
+                  <option value="Mimpi Buruk">Mimpi Buruk 😨</option>
+                  <option value="Lucid">Lucid 🌌</option>
+                </select>
+              </div>
+              <textarea name="note" rows="3" placeholder="Tulis mimpi kamu sebelum lupa..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-400"></textarea>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition">Simpan Mimpi</button>
+              ${items.length > 0 ? `<button type="button" onclick="clearDayCategory('mimpi','Mimpi')" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100 transition">Hapus Mimpi Tanggal Ini</button>` : ''}
+            </form>
+
+            ${buildMonthlySummaryHTML({ title: 'Mimpi', category: 'mimpi', accentBg: '#e0e7ff', accentText: '#312e81', borderColor: 'border-indigo-100' })}
+          </div>
+        `;
+      } else if (currentTab === 'pengaturan') {
+        const totalDays = Object.keys(journalData).length;
+        const totalEntries = Object.values(journalData).reduce((sum, d) => {
+          return sum
+            + (d.mood || []).length
+            + (d.cerita || []).length
+            + (d.olahraga || []).length
+            + (d.poopies || []).length
+            + (d.buku || []).length
+            + (d.mimpi || []).length
+            + (d.kendaraan || []).length;
+        }, 0);
+
+        page.innerHTML = `
+          <div class="space-y-4">
+            <h2 class="text-base font-extrabold text-slate-800 flex items-center gap-2">⚙️ Pengaturan</h2>
+
+            <!-- Ringkasan -->
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="bg-white/80 rounded-2xl p-3 border border-slate-200 text-center">
+                <div class="text-xl font-extrabold text-slate-800">${totalDays}</div>
+                <div class="text-[11px] text-slate-500 font-medium">Total Hari Tercatat</div>
+              </div>
+              <div class="bg-white/80 rounded-2xl p-3 border border-slate-200 text-center">
+                <div class="text-xl font-extrabold text-slate-800">${totalEntries}</div>
+                <div class="text-[11px] text-slate-500 font-medium">Total Catatan</div>
+              </div>
+            </div>
+
+            <!-- Pilihan Ikon Aplikasi -->
+            <div class="bg-white/80 rounded-2xl p-3.5 border border-slate-200">
+              <h3 class="text-xs font-bold text-slate-700 mb-2">Pilihan Ikon Aplikasi Ponsel</h3>
+              <div class="grid grid-cols-4 gap-2">
+                ${APP_ICONS.map(ic => `
+                  <button type="button" onclick="selectAppIcon('${ic.id}')" class="flex flex-col items-center gap-1 p-1.5 rounded-xl border ${selectedIconId === ic.id ? 'border-slate-800 bg-slate-100 ring-1 ring-slate-800' : 'border-slate-200 bg-white'}">
+                    <div class="w-10 h-10 rounded-xl overflow-hidden">${ic.svg}</div>
+                    <span class="text-[10px] font-semibold text-slate-700 truncate w-full text-center">${ic.name}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+
+            <!-- Koneksi Google Sheets -->
+            <div class="bg-white/80 rounded-2xl p-3.5 border border-slate-200 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-xs font-bold text-slate-700">Koneksi Google Sheets</h3>
+                <button type="button" onclick="copyAppsScriptCode()" class="text-[10px] font-semibold px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700">Salin Kode Script</button>
+              </div>
+              <input id="sheet-url-input" type="url" value="${sheetWebAppUrl}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-slate-400" />
+              <label class="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input id="auto-sync-toggle" type="checkbox" ${autoSyncEnabled ? 'checked' : ''} class="rounded border-slate-300" />
+                <span>Sinkronisasi otomatis setiap simpan catatan baru</span>
+              </label>
+              <div class="flex gap-2">
+                <button type="button" onclick="saveSheetSettings()" class="flex-1 py-2 rounded-xl bg-slate-700 text-white text-xs font-semibold hover:bg-slate-800">Simpan URL</button>
+                <button type="button" onclick="syncToGoogleSheets(false)" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700">Sync Sekarang</button>
+              </div>
+            </div>
+
+            <!-- Download, Export & Backup -->
+            <div class="bg-white/80 rounded-2xl p-3.5 border border-slate-200 space-y-2">
+              <h3 class="text-xs font-bold text-slate-700 mb-1">Download, Export & Backup</h3>
+              <button type="button" onclick="downloadAppHTML()" class="w-full py-2.5 rounded-xl bg-amber-500 text-white text-xs font-bold hover:bg-amber-600">Download File Aplikasi (index.html)</button>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" onclick="exportCSV()" class="py-2 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold hover:bg-emerald-100">Export CSV</button>
+                <button type="button" onclick="exportJSON()" class="py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold hover:bg-blue-100">Backup JSON</button>
+              </div>
+              <label class="block w-full py-2 rounded-xl bg-slate-100 text-slate-700 text-center text-xs font-semibold hover:bg-slate-200 cursor-pointer">
+                Pulihkan dari Backup JSON
+                <input type="file" accept=".json" onchange="importJSON(event)" class="hidden" />
+              </label>
+              <button type="button" onclick="openConfirmModal()" class="w-full py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold hover:bg-rose-100">Hapus Semua Data</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    // Init
+    loadData();
+    applyAppIcon(selectedIconId);
+    render();
+  </script>
+
+</body></html>
